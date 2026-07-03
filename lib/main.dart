@@ -9,8 +9,10 @@ import 'package:intl/intl.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
+import 'package:video_trimmer/video_trimmer.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const MyApp());
 }
 
@@ -27,7 +29,76 @@ class MyApp extends StatelessWidget {
         primarySwatch: Colors.red,
         useMaterial3: true,
       ),
-      home: const MainNavigationScreen(),
+      home: const ModeSelectorScreen(),
+    );
+  }
+}
+
+class ModeSelectorScreen extends StatelessWidget {
+  const ModeSelectorScreen({super.key});
+
+  void _launchAction(BuildContext context, int mode) async {
+    if (mode == 3) {
+      Navigator.push(context, MaterialPageRoute(builder: (context) => const MainNavigationScreen()));
+    } else {
+      const platform = MethodChannel('com.example.cam/background_video');
+      int cameraFacing = mode == 1 ? 1 : 0; // Mode 1: Front, Mode 2: Back
+      try {
+        await platform.invokeMethod('startRecording', {
+          'camera_facing': cameraFacing,
+          'durationMs': 15 * 60 * 1000,
+          'split_interval_ms': 15 * 60 * 1000,
+        });
+        SystemChannels.platform.invokeMethod('SystemNavigator.pop');
+      } catch (e) {
+        debugPrint("Action failed: $e");
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.security_rounded, size: 80, color: Colors.white10),
+            const SizedBox(height: 60),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                _buildModeButton(context, "1", 1),
+                _buildModeButton(context, "2", 2),
+                _buildModeButton(context, "3", 3),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModeButton(BuildContext context, String label, int mode) {
+    return InkWell(
+      onTap: () => _launchAction(context, mode),
+      borderRadius: BorderRadius.circular(50),
+      child: Container(
+        width: 80,
+        height: 80,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: Colors.white.withOpacity(0.05),
+          border: Border.all(color: Colors.white10),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white38),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -68,19 +139,10 @@ class _RecorderScreenState extends State<RecorderScreen> {
   static const platform = MethodChannel('com.example.cam/background_video');
 
   int _cameraFacing = 0;
-  int _minutes = 0;
-  int _seconds = 30;
+  int _intervals = 1;
   bool _isRecording = false;
-  bool _isSecureMeActive = false;
-
-  bool _motionDetection = false;
-  bool _voiceDetection = false;
-  bool _alarmOnMotion = false;
-  double _motionSensitivity = 0.5;
-  String? _alarmUri;
-
-  Timer? _statusTimer;
   int _remainingSeconds = 0;
+  Timer? _statusTimer;
 
   @override
   void initState() {
@@ -100,26 +162,14 @@ class _RecorderScreenState extends State<RecorderScreen> {
     final prefs = await SharedPreferences.getInstance();
     setState(() {
       _cameraFacing = prefs.getInt('cameraFacing') ?? 0;
-      _minutes = prefs.getInt('minutes') ?? 0;
-      _seconds = prefs.getInt('seconds') ?? 30;
-      _motionDetection = prefs.getBool('motionDetection') ?? false;
-      _voiceDetection = prefs.getBool('voiceDetection') ?? false;
-      _alarmOnMotion = prefs.getBool('alarmOnMotion') ?? false;
-      _motionSensitivity = prefs.getDouble('motionSensitivity') ?? 0.5;
-      _alarmUri = prefs.getString('alarmUri');
+      _intervals = prefs.getInt('intervals') ?? 1;
     });
   }
 
   Future<void> _saveSettings() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('cameraFacing', _cameraFacing);
-    await prefs.setInt('minutes', _minutes);
-    await prefs.setInt('seconds', _seconds);
-    await prefs.setBool('motionDetection', _motionDetection);
-    await prefs.setBool('voiceDetection', _voiceDetection);
-    await prefs.setBool('alarmOnMotion', _alarmOnMotion);
-    await prefs.setDouble('motionSensitivity', _motionSensitivity);
-    if (_alarmUri != null) await prefs.setString('alarmUri', _alarmUri!);
+    await prefs.setInt('intervals', _intervals);
   }
 
   Future<void> _checkStatus() async {
@@ -127,24 +177,21 @@ class _RecorderScreenState extends State<RecorderScreen> {
       final Map<dynamic, dynamic>? status = await platform.invokeMethod('getStatus');
       if (status != null) {
         bool isRec = status['isRecording'] ?? false;
-        bool isSec = status['isSecureMode'] ?? false;
         int startTime = status['startTime'] ?? 0;
         int duration = status['duration'] ?? 0;
 
-        if (isRec || isSec) {
+        if (isRec) {
           int elapsed = DateTime.now().millisecondsSinceEpoch - startTime;
           int remaining = (duration - elapsed) ~/ 1000;
           setState(() {
-            _isRecording = isRec;
-            _isSecureMeActive = isSec;
+            _isRecording = true;
             _remainingSeconds = remaining > 0 ? remaining : 0;
             if (status['cameraFacing'] != null) _cameraFacing = status['cameraFacing'];
           });
         } else {
-          if (_isRecording || _isSecureMeActive) {
+          if (_isRecording) {
             setState(() {
               _isRecording = false;
-              _isSecureMeActive = false;
               _remainingSeconds = 0;
             });
           }
@@ -155,19 +202,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
     }
   }
 
-  Future<void> _pickRingtone() async {
-    try {
-      final String? uri = await platform.invokeMethod('pickRingtone');
-      if (uri != null) {
-        setState(() => _alarmUri = uri);
-        _saveSettings();
-      }
-    } catch (e) {
-      debugPrint("Ringtone pick failed: $e");
-    }
-  }
-
-  Future<void> _startRecording({bool secureMeOnly = false}) async {
+  Future<void> _startRecording() async {
     await _saveSettings();
     Map<Permission, PermissionStatus> statuses = await [
       Permission.camera,
@@ -176,17 +211,12 @@ class _RecorderScreenState extends State<RecorderScreen> {
     ].request();
 
     if (statuses[Permission.camera]!.isGranted && statuses[Permission.microphone]!.isGranted) {
-      int durationMs = (_minutes * 60 + _seconds) * 1000;
+      int durationMs = _intervals * 15 * 60 * 1000;
       try {
         await platform.invokeMethod('startRecording', {
           'camera_facing': _cameraFacing,
           'durationMs': durationMs,
-          'motionDetection': secureMeOnly ? true : _motionDetection,
-          'voiceDetection': secureMeOnly ? false : _voiceDetection,
-          'alarmOnMotion': secureMeOnly ? true : _alarmOnMotion,
-          'motionSensitivity': _motionSensitivity,
-          'secureMeOnly': secureMeOnly,
-          'alarm_uri': _alarmUri,
+          'split_interval_ms': 15 * 60 * 1000,
         });
         SystemChannels.platform.invokeMethod('SystemNavigator.pop');
       } on PlatformException catch (e) {
@@ -200,7 +230,6 @@ class _RecorderScreenState extends State<RecorderScreen> {
       await platform.invokeMethod('stopRecording');
       setState(() {
         _isRecording = false;
-        _isSecureMeActive = false;
         _remainingSeconds = 0;
       });
     } on PlatformException catch (e) {
@@ -208,140 +237,45 @@ class _RecorderScreenState extends State<RecorderScreen> {
     }
   }
 
-  String _formatDuration(int totalSeconds) {
-    int minutes = totalSeconds ~/ 60;
-    int seconds = totalSeconds % 60;
-    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
-  }
-
   @override
   Widget build(BuildContext context) {
-    bool isActive = _isRecording || _isSecureMeActive;
-
     return Scaffold(
       backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white60),
+          onPressed: () => Navigator.pop(context),
+        ),
+      ),
       body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 10.0),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24.0),
           child: Column(
             children: [
               _buildLogo(),
+              const SizedBox(height: 20),
+              if (_isRecording)
+                _buildTimerDisplay()
+              else ...[
+                _buildSectionTitle("CAMERA SOURCE"),
+                const SizedBox(height: 10),
+                _buildCameraSelector(),
+                const SizedBox(height: 30),
+                _buildSectionTitle("RECORDING INTERVALS (15 MIN EACH)"),
+                const SizedBox(height: 10),
+                _buildIntervalPicker(),
+              ],
+              const Spacer(),
+              _buildMainButton(),
+              const SizedBox(height: 20),
+              const Text("Swipe left for videos →", style: TextStyle(color: Colors.white24, fontSize: 12)),
               const SizedBox(height: 10),
-              if (isActive)
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: Colors.red.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(15),
-                    border: Border.all(color: Colors.red.withOpacity(0.3)),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      const Icon(Icons.timer, color: Colors.red, size: 20),
-                      const SizedBox(width: 10),
-                      Text(
-                        "TIME REMAINING: ${_formatDuration(_remainingSeconds)}",
-                        style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.red),
-                      ),
-                    ],
-                  ),
-                ).animate().pulse(),
-              const SizedBox(height: 20),
-              _buildSectionTitle("CAMERA SOURCE"),
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(15)),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    _buildCameraButton("BACK", 0, Icons.camera_rear),
-                    _buildCameraButton("FRONT", 1, Icons.camera_front),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-              _buildSectionTitle("RECORDING DURATION"),
-              const SizedBox(height: 10),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  _buildTimePicker(_minutes, (val) => setState(() => _minutes = val!), "MIN"),
-                  const SizedBox(width: 20),
-                  _buildTimePicker(_seconds, (val) => setState(() => _seconds = val!), "SEC"),
-                ],
-              ),
-              const SizedBox(height: 20),
-              _buildSectionTitle("SMART TRIGGERS"),
-              _buildTriggerOption("Record on Motion", _motionDetection, (val) => setState(() => _motionDetection = val)),
-              _buildTriggerOption("Record on Voice", _voiceDetection, (val) => setState(() => _voiceDetection = val)),
-              _buildTriggerOption("Alarm on Motion", _alarmOnMotion, (val) => setState(() => _alarmOnMotion = val)),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text("Alarm Sound", style: TextStyle(fontSize: 14, color: Colors.white70)),
-                subtitle: Text(_alarmUri == null ? "Default System Alarm" : "Custom Selected Tone", style: const TextStyle(fontSize: 12, color: Colors.white38)),
-                trailing: const Icon(Icons.music_note, color: Colors.red),
-                onTap: _pickRingtone,
-              ),
-              const SizedBox(height: 10),
-              _buildSectionTitle("MOTION SENSITIVITY"),
-              Slider(
-                value: _motionSensitivity,
-                onChanged: (val) => setState(() => _motionSensitivity = val),
-                activeColor: Colors.red,
-                inactiveColor: Colors.white10,
-              ),
-              const SizedBox(height: 20),
-              Row(
-                children: [
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _isSecureMeActive ? null : (_isRecording ? _stopRecording : _startRecording),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _isRecording ? Colors.grey.shade900 : Colors.red.shade700,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size.fromHeight(60),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-                      ),
-                      child: Text(_isRecording ? "STOP" : "RECORDER", style: const TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton(
-                      onPressed: _isRecording ? null : (_isSecureMeActive ? _stopRecording : () => _startRecording(secureMeOnly: true)),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _isSecureMeActive ? Colors.grey.shade900 : Colors.blueGrey.shade800,
-                        foregroundColor: Colors.white,
-                        minimumSize: const Size.fromHeight(60),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-                      ),
-                      child: Text(_isSecureMeActive ? "STOP SECURE" : "SECURE ME", style: const TextStyle(fontWeight: FontWeight.bold)),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-              const Text("Swipe left for recorded videos →", style: TextStyle(color: Colors.white24, fontSize: 12)),
             ],
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildSectionTitle(String title) {
-    return Text(title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 2, color: Colors.white60));
-  }
-
-  Widget _buildTriggerOption(String label, bool value, Function(bool) onChanged) {
-    return SwitchListTile(
-      title: Text(label, style: const TextStyle(fontSize: 14, color: Colors.white70)),
-      value: value,
-      activeColor: Colors.red,
-      onChanged: (v) { onChanged(v); _saveSettings(); },
-      contentPadding: EdgeInsets.zero,
     );
   }
 
@@ -353,24 +287,90 @@ class _RecorderScreenState extends State<RecorderScreen> {
     ).animate().scale(delay: 200.ms, duration: 600.ms, curve: Curves.easeOutBack);
   }
 
+  Widget _buildTimerDisplay() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: Colors.red.withOpacity(0.1), borderRadius: BorderRadius.circular(20), border: Border.all(color: Colors.red.withOpacity(0.3))),
+      child: Column(
+        children: [
+          const Icon(Icons.timer, color: Colors.red, size: 30),
+          const SizedBox(height: 10),
+          Text(
+            _formatDuration(_remainingSeconds),
+            style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Colors.red, letterSpacing: 2),
+          ),
+          const Text("TOTAL TIME REMAINING", style: TextStyle(color: Colors.redAccent, fontSize: 12, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    ).animate(onPlay: (c) => c.repeat(reverse: true)).fade(duration: 1.seconds);
+  }
+
+  Widget _buildCameraSelector() {
+    return Container(
+      padding: const EdgeInsets.all(5),
+      decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(15)),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          _buildCameraButton("BACK", 0, Icons.camera_rear),
+          _buildCameraButton("FRONT", 1, Icons.camera_front),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildIntervalPicker() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(15)),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          IconButton(icon: const Icon(Icons.remove), onPressed: () => setState(() { if (_intervals > 1) _intervals--; _saveSettings(); })),
+          Text("$_intervals", style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          IconButton(icon: const Icon(Icons.add), onPressed: () => setState(() { _intervals++; _saveSettings(); })),
+          const SizedBox(width: 10),
+          Text("(${_intervals * 15} MIN)", style: const TextStyle(color: Colors.white38)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMainButton() {
+    return ElevatedButton(
+      onPressed: _isRecording ? _stopRecording : _startRecording,
+      style: ElevatedButton.styleFrom(
+        backgroundColor: _isRecording ? Colors.grey.shade900 : Colors.red.shade700,
+        foregroundColor: Colors.white,
+        minimumSize: const Size.fromHeight(65),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        elevation: 10,
+      ),
+      child: Text(_isRecording ? "STOP RECORDING" : "START RECORDER", style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+    );
+  }
+
+  Widget _buildSectionTitle(String title) {
+    return Text(title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 2, color: Colors.white60));
+  }
+
   Widget _buildCameraButton(String label, int value, IconData icon) {
     bool isSelected = _cameraFacing == value;
     return GestureDetector(
       onTap: () { setState(() => _cameraFacing = value); _saveSettings(); },
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 30, vertical: 12),
         decoration: BoxDecoration(color: isSelected ? Colors.red.withOpacity(0.2) : Colors.transparent, borderRadius: BorderRadius.circular(10)),
-        child: Row(children: [Icon(icon, size: 20, color: isSelected ? Colors.red : Colors.white60), const SizedBox(width: 8), Text(label, style: TextStyle(color: isSelected ? Colors.red : Colors.white60, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal))]),
+        child: Row(children: [Icon(icon, size: 20, color: isSelected ? Colors.red : Colors.white60), const SizedBox(width: 10), Text(label, style: TextStyle(color: isSelected ? Colors.red : Colors.white60, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal))]),
       ),
     );
   }
 
-  Widget _buildTimePicker(int value, Function(int?) onChanged, String unit) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 15),
-      decoration: BoxDecoration(color: Colors.white.withOpacity(0.05), borderRadius: BorderRadius.circular(12)),
-      child: Row(children: [DropdownButton<int>(value: value, underline: const SizedBox(), dropdownColor: Colors.grey.shade900, items: List.generate(60, (i) => DropdownMenuItem(value: i, child: Text("$i"))), onChanged: (v) { onChanged(v); _saveSettings(); }), const SizedBox(width: 5), Text(unit, style: const TextStyle(fontSize: 12, color: Colors.white38))]),
-    );
+  String _formatDuration(int totalSeconds) {
+    int hours = totalSeconds ~/ 3600;
+    int minutes = (totalSeconds % 3600) ~/ 60;
+    int seconds = totalSeconds % 60;
+    return '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
   }
 }
 
@@ -398,9 +398,7 @@ class _VideoListScreenState extends State<VideoListScreen> {
       if (await moviesDir.exists()) {
         final files = moviesDir.listSync().whereType<File>().toList();
         files.sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
-        setState(() {
-          _videos = files;
-        });
+        setState(() { _videos = files; });
       }
     }
   }
@@ -409,12 +407,7 @@ class _VideoListScreenState extends State<VideoListScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        title: const Text("Recorded Videos"),
-        backgroundColor: Colors.black,
-        elevation: 0,
-        leading: const Icon(Icons.chevron_left, color: Colors.white24),
-      ),
+      appBar: AppBar(title: const Text("Recorded Videos"), backgroundColor: Colors.black, elevation: 0),
       body: RefreshIndicator(
         onRefresh: _loadVideos,
         child: _videos.isEmpty
@@ -438,26 +431,12 @@ class _VideoListScreenState extends State<VideoListScreen> {
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          IconButton(
-                            icon: const Icon(Icons.share, size: 20),
-                            onPressed: () => Share.shareXFiles([XFile(file.path)]),
-                          ),
-                          IconButton(
-                            icon: const Icon(Icons.delete, size: 20, color: Colors.grey),
-                            onPressed: () async {
-                              await file.delete();
-                              _loadVideos();
-                            },
-                          ),
+                          IconButton(icon: const Icon(Icons.share, size: 20), onPressed: () => Share.shareXFiles([XFile(file.path)])),
+                          IconButton(icon: const Icon(Icons.delete, size: 20, color: Colors.grey), onPressed: () async { await file.delete(); _loadVideos(); }),
                         ],
                       ),
                       onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (context) => VideoPlayerScreen(file: file),
-                          ),
-                        );
+                        Navigator.push(context, MaterialPageRoute(builder: (context) => VideoPlayerScreen(file: file))).then((_) => _loadVideos());
                       },
                     ),
                   );
@@ -477,55 +456,105 @@ class VideoPlayerScreen extends StatefulWidget {
 }
 
 class _VideoPlayerScreenState extends State<VideoPlayerScreen> {
-  late VideoPlayerController _controller;
+  final Trimmer _trimmer = Trimmer();
+  double _startValue = 0.0;
+  double _endValue = 0.0;
+  bool _isPlaying = false;
+  bool _isProcessing = false;
+  bool _isTrimming = false;
 
   @override
   void initState() {
     super.initState();
-    _controller = VideoPlayerController.file(widget.file)
-      ..initialize().then((_) {
-        setState(() {});
-        _controller.play();
-      });
+    _loadVideo();
   }
 
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
+  void _loadVideo() {
+    _trimmer.loadVideo(videoFile: widget.file);
+  }
+
+  Future<void> _saveVideo() async {
+    setState(() => _isProcessing = true);
+    await _trimmer.saveTrimmedVideo(
+      startValue: _startValue,
+      endValue: _endValue,
+      onSave: (outputPath) async {
+        setState(() => _isProcessing = false);
+        if (outputPath != null) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Video saved successfully!")));
+
+          // Move file to our Movies folder to ensure it shows in list
+          final dir = await getExternalStorageDirectory();
+          final fileName = "Trimmed_" + DateFormat('yyyyMMdd_HHmmss').format(DateTime.now()) + ".mp4";
+          final finalPath = "${dir!.path}/Movies/$fileName";
+          await File(outputPath).copy(finalPath);
+
+          if (mounted) Navigator.pop(context);
+        }
+      },
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
-      appBar: AppBar(title: const Text("Playback"), backgroundColor: Colors.black),
+      appBar: AppBar(
+        title: Text(_isTrimming ? "Trim Video" : "Video Player"),
+        backgroundColor: Colors.black,
+        actions: [
+          IconButton(
+            icon: Icon(_isTrimming ? Icons.close : Icons.cut, color: Colors.redAccent),
+            onPressed: () => setState(() => _isTrimming = !_isTrimming),
+          ),
+          if (_isTrimming)
+            IconButton(
+              icon: const Icon(Icons.save, color: Colors.green),
+              onPressed: _isProcessing ? null : _saveVideo,
+            ),
+        ],
+      ),
       body: Center(
-        child: _controller.value.isInitialized
-            ? AspectRatio(
-                aspectRatio: _controller.value.aspectRatio,
-                child: Stack(
-                  alignment: Alignment.bottomCenter,
-                  children: [
-                    VideoPlayer(_controller),
-                    VideoProgressIndicator(_controller, allowScrubbing: true),
-                    Positioned(
-                      bottom: 20,
-                      child: FloatingActionButton(
-                        onPressed: () {
-                          setState(() {
-                            _controller.value.isPlaying ? _controller.pause() : _controller.play();
-                          });
-                        },
-                        child: Icon(
-                          _controller.value.isPlaying ? Icons.pause : Icons.play_arrow,
-                        ),
-                      ),
-                    ),
-                  ],
+        child: Container(
+          padding: const EdgeInsets.only(bottom: 30),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              if (_isProcessing)
+                const LinearProgressIndicator(color: Colors.red),
+              Expanded(
+                child: VideoViewer(trimmer: _trimmer),
+              ),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(8.0),
+                  child: TrimViewer(
+                    trimmer: _trimmer,
+                    viewerHeight: 50.0,
+                    viewerWidth: MediaQuery.of(context).size.width,
+                    durationStyle: DurationStyle.FORMAT_MM_SS,
+                    maxVideoLength: const Duration(hours: 1),
+                    onChangeStart: (value) => _startValue = value,
+                    onChangeEnd: (value) => _endValue = value,
+                    onChangePlaybackState: (value) => setState(() => _isPlaying = value),
+                  ),
                 ),
+              ),
+              TextButton(
+                child: _isPlaying
+                    ? const Icon(Icons.pause, size: 60.0, color: Colors.white)
+                    : const Icon(Icons.play_arrow, size: 60.0, color: Colors.white),
+                onPressed: () async {
+                  bool playbackState = await _trimmer.videoPlaybackControl(
+                    startValue: _startValue,
+                    endValue: _endValue,
+                  );
+                  setState(() => _isPlaying = playbackState);
+                },
               )
-            : const CircularProgressIndicator(color: Colors.red),
+            ],
+          ),
+        ),
       ),
     );
   }

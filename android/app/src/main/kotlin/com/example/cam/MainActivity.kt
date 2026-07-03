@@ -1,3 +1,5 @@
+package com.example.cam
+
 import android.app.Activity
 import android.content.Intent
 import android.media.RingtoneManager
@@ -24,7 +26,7 @@ class MainActivity: FlutterActivity() {
                         putExtra("alarm_on_motion", call.argument<Boolean>("alarmOnMotion") ?: false)
                         putExtra("motion_sensitivity", call.argument<Double>("motionSensitivity") ?: 0.5)
                         putExtra("secure_me_only", call.argument<Boolean>("secureMeOnly") ?: false)
-                        putExtra("alarm_uri", call.argument<String>("alarmUri"))
+                        putExtra("alarm_uri", call.argument<String>("alarm_uri"))
                     }
                     startService(intent)
                     result.success(null)
