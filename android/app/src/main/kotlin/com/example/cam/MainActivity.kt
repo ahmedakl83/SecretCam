@@ -21,6 +21,7 @@ class MainActivity: FlutterActivity() {
                         action = "START_RECORDING"
                         putExtra("camera_facing", call.argument<Int>("camera_facing") ?: 0)
                         putExtra("duration_ms", (call.argument<Int>("durationMs") ?: 0).toLong())
+                        putExtra("video_quality", call.argument<String>("video_quality") ?: "HIGHEST")
                         putExtra("motion_detection", call.argument<Boolean>("motionDetection") ?: false)
                         putExtra("voice_detection", call.argument<Boolean>("voiceDetection") ?: false)
                         putExtra("alarm_on_motion", call.argument<Boolean>("alarmOnMotion") ?: false)

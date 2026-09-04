@@ -6,10 +6,10 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.MediaPlayer
-import android.net.Uri
-import android.media.RingtoneManager
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -31,11 +31,14 @@ class BackgroundVideoService : LifecycleService() {
     private lateinit var videoCapture: VideoCapture<Recorder>
     private lateinit var cameraExecutor: ExecutorService
     private var wakeLock: PowerManager.WakeLock? = null
+    private lateinit var audioManager: AudioManager
     
     private var maxDurationMs: Long = 0
     private var splitIntervalMs: Long = 15 * 60 * 1000
     private var cameraFacing: Int = 0
-    private var timer: Timer? = null
+    private var videoQuality: String = "HIGHEST"
+    private var mainTimer: Timer? = null
+    private var segmentHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     companion object {
         var isRecordingActive = false
@@ -50,6 +53,7 @@ class BackgroundVideoService : LifecycleService() {
         isRecordingActive = false
         isSecureModeActive = false
         cameraExecutor = Executors.newSingleThreadExecutor()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val powerManager = getSystemService(Context.POWER_SERVICE) as PowerManager
         wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Cam:RecordingWakeLock")
     }
@@ -63,7 +67,7 @@ class BackgroundVideoService : LifecycleService() {
 
             cameraFacing = intent.getIntExtra("camera_facing", 0)
             maxDurationMs = intent.getLongExtra("duration_ms", 0L)
-            splitIntervalMs = 15 * 60 * 1000
+            videoQuality = intent.getStringExtra("video_quality") ?: "HIGHEST"
             
             isRecordingActive = true
             taskStartTime = System.currentTimeMillis()
@@ -71,9 +75,10 @@ class BackgroundVideoService : LifecycleService() {
             lastCameraFacing = cameraFacing
             
             if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(if (maxDurationMs > 0) maxDurationMs + 60000 else 24 * 3600000L)
+                wakeLock?.acquire(if (maxDurationMs > 0) maxDurationMs + 120000 else 24 * 3600000L)
             }
             
+            requestAudioFocus()
             startForegroundService()
             setupCameraAndStart()
             startTaskTimer()
@@ -85,19 +90,38 @@ class BackgroundVideoService : LifecycleService() {
         return START_NOT_STICKY
     }
 
+    private fun requestAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build())
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener { /* Ignore or handle if needed */ }
+                .build()
+            audioManager.requestAudioFocus(focusRequest)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+        }
+    }
+
     private fun startForegroundService() {
         val channelId = "background_video_service"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "Security Service", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(channelId, "Secret Recording Service", NotificationManager.IMPORTANCE_HIGH)
+            channel.description = "Ensures continuous recording even during calls"
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.createNotificationChannel(channel)
         }
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Secret Recorder Active")
-            .setContentText("Recording in progress (Audio + Video)...")
+            .setContentTitle("Continuous Recorder Active")
+            .setContentText("Monitoring Audio + Video in high priority mode...")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
 
@@ -114,9 +138,20 @@ class BackgroundVideoService : LifecycleService() {
             val cameraProvider = cameraProviderFuture.get()
             val selector = if (cameraFacing == 1) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
 
+            val qualitySelector = when (videoQuality) {
+                "UHD" -> QualitySelector.from(Quality.UHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.UHD))
+                "FHD" -> QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD))
+                "HD" -> QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD))
+                "SD" -> QualitySelector.from(Quality.SD, FallbackStrategy.lowerQualityOrHigherThan(Quality.SD))
+                "LOW" -> QualitySelector.from(Quality.LOWEST, FallbackStrategy.lowerQualityOrHigherThan(Quality.LOWEST))
+                else -> QualitySelector.from(Quality.HIGHEST, FallbackStrategy.higherQualityOrLowerThan(Quality.HIGHEST))
+            }
+
+            // Using CAMCORDER audio source for better priority and video sync
             val recorder = Recorder.Builder()
-                .setQualitySelector(QualitySelector.from(Quality.HIGHEST))
+                .setQualitySelector(qualitySelector)
                 .build()
+            
             videoCapture = VideoCapture.withOutput(recorder)
 
             try {
@@ -144,14 +179,14 @@ class BackgroundVideoService : LifecycleService() {
             .start(ContextCompat.getMainExecutor(this)) { event ->
                 if (event is VideoRecordEvent.Finalize) {
                     if (isRecordingActive) {
-                        // If we are still supposed to be recording, start next segment
-                        // This handles the 15m split naturally
+                        // Handle potential restarts here if needed
                     }
                 }
             }
         
-        // Auto-split logic: Stop current after 15m to trigger next
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        // Split management
+        segmentHandler.removeCallbacksAndMessages(null)
+        segmentHandler.postDelayed({
             if (isRecordingActive) {
                 recording?.stop()
                 startNewSegment()
@@ -161,8 +196,9 @@ class BackgroundVideoService : LifecycleService() {
 
     private fun startTaskTimer() {
         if (maxDurationMs <= 0) return
-        timer = Timer()
-        timer?.schedule(object : TimerTask() {
+        mainTimer?.cancel()
+        mainTimer = Timer()
+        mainTimer?.schedule(object : TimerTask() {
             override fun run() {
                 stopEverything()
             }
@@ -172,8 +208,9 @@ class BackgroundVideoService : LifecycleService() {
     private fun stopEverything() {
         isRecordingActive = false
         isSecureModeActive = false
-        timer?.cancel()
-        timer = null
+        mainTimer?.cancel()
+        mainTimer = null
+        segmentHandler.removeCallbacksAndMessages(null)
         recording?.stop()
         recording = null
         if (wakeLock?.isHeld == true) wakeLock?.release()

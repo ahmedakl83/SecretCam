@@ -4,7 +4,6 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:video_player/video_player.dart';
 import 'package:intl/intl.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,7 +21,7 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Cam Background Recorder',
+      title: 'Guard',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         brightness: Brightness.dark,
@@ -42,14 +41,28 @@ class ModeSelectorScreen extends StatelessWidget {
       Navigator.push(context, MaterialPageRoute(builder: (context) => const MainNavigationScreen()));
     } else {
       const platform = MethodChannel('com.example.cam/background_video');
-      int cameraFacing = mode == 1 ? 1 : 0; // Mode 1: Front, Mode 2: Back
+      int cameraFacing = mode == 1 ? 1 : 0; // Mode 1: Front (QF), Mode 2: Back (QB)
       try {
-        await platform.invokeMethod('startRecording', {
-          'camera_facing': cameraFacing,
-          'durationMs': 15 * 60 * 1000,
-          'split_interval_ms': 15 * 60 * 1000,
-        });
-        SystemChannels.platform.invokeMethod('SystemNavigator.pop');
+        final prefs = await SharedPreferences.getInstance();
+        final int intervals = prefs.getInt('intervals') ?? 1;
+        final String videoQuality = prefs.getString('videoQuality') ?? 'HIGHEST';
+        final int durationMs = intervals * 15 * 60 * 1000;
+
+        Map<Permission, PermissionStatus> statuses = await [
+          Permission.camera,
+          Permission.microphone,
+          Permission.notification,
+        ].request();
+
+        if (statuses[Permission.camera]!.isGranted && statuses[Permission.microphone]!.isGranted) {
+          await platform.invokeMethod('startRecording', {
+            'camera_facing': cameraFacing,
+            'durationMs': durationMs,
+            'split_interval_ms': 15 * 60 * 1000,
+            'video_quality': videoQuality,
+          });
+          SystemChannels.platform.invokeMethod('SystemNavigator.pop');
+        }
       } catch (e) {
         debugPrint("Action failed: $e");
       }
@@ -64,16 +77,34 @@ class ModeSelectorScreen extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(Icons.security_rounded, size: 80, color: Colors.white10),
-            const SizedBox(height: 60),
+            Container(
+              width: 110,
+              height: 110,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.red.withOpacity(0.15),
+                    blurRadius: 25,
+                    spreadRadius: 2,
+                  ),
+                ],
+              ),
+              child: ClipOval(
+                child: Image.asset('Guard.png', fit: BoxFit.cover),
+              ),
+            ),
+            const SizedBox(height: 50),
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                _buildModeButton(context, "1", 1),
-                _buildModeButton(context, "2", 2),
-                _buildModeButton(context, "3", 3),
+                _buildModeButton(context, "QF", 1),
+                const SizedBox(width: 24),
+                _buildModeButton(context, "QB", 2),
               ],
             ),
+            const SizedBox(height: 20),
+            _buildSettingsButton(context),
           ],
         ),
       ),
@@ -83,20 +114,57 @@ class ModeSelectorScreen extends StatelessWidget {
   Widget _buildModeButton(BuildContext context, String label, int mode) {
     return InkWell(
       onTap: () => _launchAction(context, mode),
-      borderRadius: BorderRadius.circular(50),
+      borderRadius: BorderRadius.circular(45),
       child: Container(
-        width: 80,
-        height: 80,
+        width: 85,
+        height: 85,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: Colors.white.withOpacity(0.05),
-          border: Border.all(color: Colors.white10),
+          border: Border.all(color: Colors.white12),
         ),
         child: Center(
           child: Text(
             label,
-            style: const TextStyle(fontSize: 28, fontWeight: FontWeight.bold, color: Colors.white38),
+            style: const TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.bold,
+              color: Colors.white60,
+              letterSpacing: 1.2,
+            ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSettingsButton(BuildContext context) {
+    return InkWell(
+      onTap: () => _launchAction(context, 3),
+      borderRadius: BorderRadius.circular(30),
+      child: Container(
+        width: 194,
+        height: 56,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(30),
+          color: Colors.white.withOpacity(0.05),
+          border: Border.all(color: Colors.white12),
+        ),
+        child: const Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(Icons.settings, size: 20, color: Colors.white60),
+            SizedBox(width: 8),
+            Text(
+              "Settings",
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: Colors.white60,
+                letterSpacing: 1.1,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -140,6 +208,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
 
   int _cameraFacing = 0;
   int _intervals = 1;
+  String _videoQuality = 'HIGHEST';
   bool _isRecording = false;
   int _remainingSeconds = 0;
   Timer? _statusTimer;
@@ -163,6 +232,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
     setState(() {
       _cameraFacing = prefs.getInt('cameraFacing') ?? 0;
       _intervals = prefs.getInt('intervals') ?? 1;
+      _videoQuality = prefs.getString('videoQuality') ?? 'HIGHEST';
     });
   }
 
@@ -170,6 +240,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt('cameraFacing', _cameraFacing);
     await prefs.setInt('intervals', _intervals);
+    await prefs.setString('videoQuality', _videoQuality);
   }
 
   Future<void> _checkStatus() async {
@@ -217,6 +288,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
           'camera_facing': _cameraFacing,
           'durationMs': durationMs,
           'split_interval_ms': 15 * 60 * 1000,
+          'video_quality': _videoQuality,
         });
         SystemChannels.platform.invokeMethod('SystemNavigator.pop');
       } on PlatformException catch (e) {
@@ -248,6 +320,17 @@ class _RecorderScreenState extends State<RecorderScreen> {
           icon: const Icon(Icons.arrow_back, color: Colors.white60),
           onPressed: () => Navigator.pop(context),
         ),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.settings, color: Colors.white60),
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const SettingsScreen()),
+              ).then((_) => _loadSettings());
+            },
+          ),
+        ],
       ),
       body: SafeArea(
         child: Padding(
@@ -283,7 +366,7 @@ class _RecorderScreenState extends State<RecorderScreen> {
     return Container(
       width: 130, height: 130,
       decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: [BoxShadow(color: Colors.red.withOpacity(0.2), blurRadius: 30, spreadRadius: 5)]),
-      child: ClipOval(child: Image.asset('cam_logo.png', fit: BoxFit.cover)),
+      child: ClipOval(child: Image.asset('Guard.png', fit: BoxFit.cover)),
     ).animate().scale(delay: 200.ms, duration: 600.ms, curve: Curves.easeOutBack);
   }
 
@@ -371,6 +454,138 @@ class _RecorderScreenState extends State<RecorderScreen> {
     int minutes = (totalSeconds % 3600) ~/ 60;
     int seconds = totalSeconds % 60;
     return '${hours.toString().padLeft(2, '0')}:${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  }
+}
+
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  String _selectedQuality = 'HIGHEST';
+  int _intervals = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSettings();
+  }
+
+  Future<void> _loadSettings() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _selectedQuality = prefs.getString('videoQuality') ?? 'HIGHEST';
+      _intervals = prefs.getInt('intervals') ?? 1;
+    });
+  }
+
+  Future<void> _saveIntervals(int val) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('intervals', val);
+    setState(() {
+      _intervals = val;
+    });
+  }
+
+  Future<void> _saveQuality(String quality) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('videoQuality', quality);
+    setState(() {
+      _selectedQuality = quality;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        title: const Text("Settings"),
+        backgroundColor: Colors.black,
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          _buildSectionHeader("RECORDING DURATION"),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+            decoration: BoxDecoration(
+              color: Colors.white.withOpacity(0.05),
+              borderRadius: BorderRadius.circular(15),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "${_intervals * 15} Minutes",
+                      style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      "$_intervals interval${_intervals > 1 ? 's' : ''} (15m each)",
+                      style: const TextStyle(color: Colors.white38, fontSize: 13),
+                    ),
+                  ],
+                ),
+                Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.remove_circle_outline, color: Colors.red),
+                      onPressed: () {
+                        if (_intervals > 1) _saveIntervals(_intervals - 1);
+                      },
+                    ),
+                    Text(
+                      "$_intervals",
+                      style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: Colors.white),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.add_circle_outline, color: Colors.red),
+                      onPressed: () {
+                        _saveIntervals(_intervals + 1);
+                      },
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 25),
+          _buildSectionHeader("VIDEO QUALITY"),
+          const SizedBox(height: 10),
+          _buildQualityOption("UHD (4K)", "UHD"),
+          _buildQualityOption("FHD (1080p)", "FHD"),
+          _buildQualityOption("HD (720p)", "HD"),
+          _buildQualityOption("SD (480p)", "SD"),
+          _buildQualityOption("LOW (Lowest)", "LOW"),
+          _buildQualityOption("AUTO (Highest)", "HIGHEST"),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(String title) {
+    return Text(title, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, letterSpacing: 2, color: Colors.white60));
+  }
+
+  Widget _buildQualityOption(String label, String value) {
+    bool isSelected = _selectedQuality == value;
+    return Card(
+      color: isSelected ? Colors.red.withOpacity(0.1) : Colors.white.withOpacity(0.05),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
+      child: ListTile(
+        title: Text(label, style: TextStyle(color: isSelected ? Colors.red : Colors.white)),
+        trailing: isSelected ? const Icon(Icons.check_circle, color: Colors.red) : null,
+        onTap: () => _saveQuality(value),
+      ),
+    );
   }
 }
 
